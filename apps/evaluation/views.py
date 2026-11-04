@@ -59,7 +59,7 @@ class VendorDocumentsView(Base):
         forced_type = request.data.get("doc_type") or ""
         if forced_type and forced_type not in facts.DOC_TYPE_LABELS:
             return Response({"doc_type": "Unknown document type."}, status=400)
-        vendor = Vendor.objects.filter(name__iexact=name).first() or Vendor.objects.create(name=name)
+        vendor = Vendor.objects.filter(name__iexact=name).first() or Vendor(name=name)
         created, rejected = [], []
         for f in files:
             problem = ingest.validate_upload(f)
@@ -67,13 +67,16 @@ class VendorDocumentsView(Base):
                 rejected.append(problem)
                 continue
             digest = ingest.sha256_of(f)
-            if VendorDocument.objects.filter(vendor=vendor, sha256=digest).exists():
+            if vendor.pk and VendorDocument.objects.filter(vendor=vendor, sha256=digest).exists():
                 rejected.append(f"{f.name}: identical file already uploaded for {vendor.name}.")
                 continue
+            if vendor.pk is None:  # only register a new vendor once one of its files is accepted
+                vendor.save()
             created.append(VendorDocument.objects.create(
                 vendor=vendor, file=f, filename=os.path.basename(f.name)[:255], sha256=digest, size=f.size,
                 doc_type=forced_type or "OTHER", doc_type_confirmed=bool(forced_type), uploaded_by=request.user))
-        ingest.process_in_background([d.id for d in created])
+        if created:
+            ingest.process_in_background([d.id for d in created])
         code = status.HTTP_201_CREATED if created else status.HTTP_400_BAD_REQUEST
         return Response({"vendor": {"id": vendor.id, "name": vendor.name}, "created": [doc_out(d) for d in created], "rejected": rejected}, status=code)
 

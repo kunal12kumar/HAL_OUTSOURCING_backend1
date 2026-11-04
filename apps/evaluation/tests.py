@@ -358,7 +358,8 @@ class Api(TestCase):
         vu = User.objects.create_user("vv", password="x" * 12, role=Role.VENDOR, vendor=v)
         self.assertEqual(self.client_for(vu).get("/api/internal/evaluation/vendor-documents/").status_code, 403)
 
-    def test_upload_validation_and_duplicates(self):
+    @mock.patch.object(ingest, "process_in_background")  # the real thread would outlive the test database
+    def test_upload_validation_and_duplicates(self, started):
         from django.core.files.uploadedfile import SimpleUploadedFile
 
         c = self.client_for(self.admin)
@@ -367,9 +368,11 @@ class Api(TestCase):
         bad = c.post(url, {"vendor_name": "Acme", "files": SimpleUploadedFile("a.exe", b"x")}, format="multipart")
         self.assertEqual(bad.status_code, 400)
         self.assertIn("unsupported", bad.data["rejected"][0])
+        self.assertFalse(Vendor.objects.filter(name="Acme").exists())  # nothing accepted, so no vendor is created
         ok = c.post(url, {"vendor_name": "Acme", "files": SimpleUploadedFile("Technical_Quotation.csv", b"Material,SS304\nTolerance,0.05 mm\n")}, format="multipart")
         self.assertEqual(ok.status_code, 201)
         dup = c.post(url, {"vendor_name": "acme", "files": SimpleUploadedFile("copy.csv", b"Material,SS304\nTolerance,0.05 mm\n")}, format="multipart")
         self.assertEqual(dup.status_code, 400)
         self.assertIn("identical", dup.data["rejected"][0])
         self.assertEqual(Vendor.objects.filter(name__iexact="acme").count(), 1)
+        started.assert_called_once()  # only the accepted file is queued for processing
